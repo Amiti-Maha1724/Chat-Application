@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>NebulaNote - Chat</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <!-- App Title -->
+  <h1 id="app-title">NebulaNote</h1>
+
+  <!-- Main Container -->
+  <div id="main-container">
+    
+    <!-- Header with Group Info -->
+    <div id="chat-header">
+      <h2 id="group-name">Group: Loading...</h2>
+      <button onclick="leaveChat()" class="leave-btn">Leave Chat</button>
+    </div>
+
+    <!-- Chat Layout: Active Users Left, Chat Box Right -->
+    <div class="chat-layout">
+      
+      <!-- Active Users Panel - LEFT SIDE -->
+      <div id="user-panel">
+        <h3 id="user-panel-heading">Active Users</h3>
+        <ul id="user-list">
+          <!-- Users will be dynamically added here -->
+        </ul>
+      </div>
+
+      <!-- Chat Box - RIGHT SIDE -->
+      <div id="chat-container">
+        <!-- Chat Messages Area -->
+        <div id="chat-box">
+          <div id="chat-messages">
+            <!-- Messages will appear here -->
+          </div>
+        </div>
+        
+        <!-- Message Input Form -->
+        <div id="input-container">
+          <form id="form">
+            <div class="input-wrapper">
+              <input id="input" type="text" autocomplete="off" placeholder="Type your nebula whisper..." />
+              <div class="voice-controls">
+                <button type="button" id="voice-input-btn" class="voice-btn" title="Voice Input (Ctrl+V)">
+                  🎤
+                </button>
+                <button type="button" id="voice-note-btn" class="voice-btn voice-note-btn" title="Send Voice Note (Ctrl+N)">
+                  ⏺️
+                </button>
+              </div>
+            </div>
+            <button type="submit">Send</button>
+          </form>
+          <div id="voice-status" class="voice-status"></div>
+          <div id="recording-timer" class="recording-timer"></div>
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+
+  <!-- Scripts -->
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    // ===== CHECK IF USER IS REGISTERED =====
+    const userData = JSON.parse(localStorage.getItem('nebulaUser'));
+    
+    if (!userData) {
+      alert('Please register first!');
+      window.location.href = 'index.html';
+    } else {
+      document.getElementById('group-name').textContent = `Group: ${userData.group}`;
+      
+      // Clear the "Start chatting" placeholder
+      const messages = document.getElementById('chat-messages');
+      if (messages.innerHTML.includes('Start chatting')) {
+        messages.innerHTML = '';
+      }
+    }
+
+    // ===== VOICE FUNCTIONALITY =====
+    let recognition = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+    let isListening = false;
+    let isRecording = false;
+    let recordingTimer = null;
+    let recordingStartTime = 0;
+
+    // Initialize speech recognition for voice-to-text
+    function initSpeechRecognition() {
+      if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        recognition = new SpeechRecognition();
+        
+        recognition.continuous = false;
+        recognition.interimResults = true;
+        recognition.lang = 'en-US';
+
+        recognition.onstart = function() {
+          isListening = true;
+          updateVoiceButtons();
+          showVoiceStatus('Listening... Speak now', 'listening');
+        };
+
+        recognition.onresult = function(event) {
+          const transcript = Array.from(event.results)
+            .map(result => result[0])
+            .map(result => result.transcript)
+            .join('');
+
+          document.getElementById('input').value = transcript;
+        };
+
+        recognition.onerror = function(event) {
+          console.error('Speech recognition error:', event.error);
+          showVoiceStatus(`Error: ${event.error}`, 'error');
+          stopListening();
+        };
+
+        recognition.onend = function() {
+          stopListening();
+          showVoiceStatus('Click microphone to speak', 'idle');
+        };
+      } else {
+        showVoiceStatus('Voice input not supported in this browser', 'error');
+        document.getElementById('voice-input-btn').style.display = 'none';
+      }
+    }
+
+    // Initialize voice recording for voice notes
+    async function initVoiceRecording() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        
+        mediaRecorder.ondataavailable = (event) => {
+          audioChunks.push(event.data);
+        };
+
+        mediaRecorder.onstop = () => {
+          const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+          sendVoiceNote(audioBlob);
+          audioChunks = [];
+        };
+
+        return true;
+      } catch (error) {
+        console.error('Error accessing microphone:', error);
+        showVoiceStatus('Microphone access denied', 'error');
+        document.getElementById('voice-note-btn').style.display = 'none';
+        return false;
+      }
+    }
+
+    function startListening() {
+      if (recognition && !isListening) {
+        try {
+          recognition.start();
+        } catch (error) {
+          console.error('Error starting speech recognition:', error);
+        }
+      }
+    }
+
+    function stopListening() {
+      isListening = false;
+      updateVoiceButtons();
+    }
+
+    async function startRecording() {
+      if (!mediaRecorder) {
+        const success = await initVoiceRecording();
+        if (!success) return;
+      }
+
+      if (mediaRecorder.state === 'inactive') {
+        audioChunks = [];
+        mediaRecorder.start();
+        isRecording = true;
+        updateVoiceButtons();
+        startRecordingTimer();
+        showVoiceStatus('Recording... Click again to send', 'recording');
+      }
+    }
+
+    function stopRecording() {
+      if (mediaRecorder && mediaRecorder.state === 'recording') {
+        mediaRecorder.stop();
+        isRecording = false;
+        updateVoiceButtons();
+        stopRecordingTimer();
+        showVoiceStatus('Sending voice note...', 'success');
+      }
+    }
+
+    function startRecordingTimer() {
+      recordingStartTime = Date.now();
+      recordingTimer = setInterval(() => {
+        const elapsed = Math.floor((Date.now() - recordingStartTime) / 1000);
+        const minutes = Math.floor(elapsed / 60);
+        const seconds = elapsed % 60;
+        document.getElementById('recording-timer').textContent = 
+          `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+      }, 1000);
+    }
+
+    function stopRecordingTimer() {
+      clearInterval(recordingTimer);
+      document.getElementById('recording-timer').textContent = '';
+    }
+
+    function updateVoiceButtons() {
+      const voiceInputBtn = document.getElementById('voice-input-btn');
+      const voiceNoteBtn = document.getElementById('voice-note-btn');
+
+      // Update voice input button
+      if (isListening) {
+        voiceInputBtn.innerHTML = '⏹️';
+        voiceInputBtn.classList.add('listening');
+      } else {
+        voiceInputBtn.innerHTML = '🎤';
+        voiceInputBtn.classList.remove('listening');
+      }
+
+      // Update voice note button
+      if (isRecording) {
+        voiceNoteBtn.innerHTML = '⏹️';
+        voiceNoteBtn.classList.add('recording');
+      } else {
+        voiceNoteBtn.innerHTML = '⏺️';
+        voiceNoteBtn.classList.remove('recording');
+      }
+    }
+
+    function sendVoiceNote(audioBlob) {
+      const userData = JSON.parse(localStorage.getItem('nebulaUser'));
+      
+      // Convert blob to base64 for sending
+      const reader = new FileReader();
+      reader.onload = function() {
+        const audioData = reader.result;
+        
+        socket.emit('voice note', {
+          audio: audioData,
+          duration: Math.floor((Date.now() - recordingStartTime) / 1000)
+        });
+      };
+      reader.readAsDataURL(audioBlob);
+    }
+
+    function showVoiceStatus(message, type) {
+      const statusElement = document.getElementById('voice-status');
+      statusElement.textContent = message;
+      statusElement.className = `voice-status ${type}`;
+      
+      if (type === 'idle') {
+        setTimeout(() => {
+          statusElement.textContent = '';
+        }, 3000);
+      }
+    }
+
+    // ===== CHAT FUNCTIONALITY =====
+    const socket = io();
+    let mySocketId = '';
+
+    socket.on('connect', () => {
+      mySocketId = socket.id;
+      console.log('Connected with ID:', mySocketId);
+      
+      // Register user with server
+      const userData = JSON.parse(localStorage.getItem('nebulaUser'));
+      if (userData) {
+        socket.emit('register username', userData);
+      }
+    });
+
+    // Handle message submission
+    const form = document.getElementById('form');
+    const input = document.getElementById('input');
+    const messages = document.getElementById('chat-messages');
+    const voiceInputBtn = document.getElementById('voice-input-btn');
+    const voiceNoteBtn = document.getElementById('voice-note-btn');
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const msg = input.value.trim();
+      if (msg) {
+        socket.emit('chat message', { msg: msg });
+        input.value = '';
+        showVoiceStatus('Message sent!', 'success');
+        setTimeout(() => {
+          showVoiceStatus('Press 🎤 for voice input or ⏺️ for voice note', 'idle');
+        }, 2000);
+      }
+    });
+
+    // Voice input button event listener
+    voiceInputBtn.addEventListener('click', function() {
+      if (isListening) {
+        recognition.stop();
+      } else {
+        startListening();
+      }
+    });
+
+    // Voice note button event listener
+    voiceNoteBtn.addEventListener('click', function() {
+      if (isRecording) {
+        stopRecording();
+      } else {
+        startRecording();
+      }
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', function(e) {
+      if (e.ctrlKey) {
+        if (e.key === 'v') {
+          e.preventDefault();
+          if (!isListening) {
+            startListening();
+          }
+        } else if (e.key === 'n') {
+          e.preventDefault();
+          if (!isRecording) {
+            startRecording();
+          }
+        }
+      }
+    });
+
+    // Receive incoming text messages
+    socket.on('chat message', (data) => {
+      displayTextMessage(data);
+    });
+
+    // Receive incoming voice notes
+    socket.on('voice note', (data) => {
+      displayVoiceNote(data);
+    });
+
+    function displayTextMessage(data) {
+      const isMine = data.senderId === mySocketId;
+      
+      const messageDiv = document.createElement('div');
+      messageDiv.className = `message ${isMine ? 'right' : 'left'}`;
+      
+      messageDiv.innerHTML = `
+        <div class="message-header">
+          <img src="${data.avatar}" class="message-avatar" alt="${data.name}">
+          <span class="message-sender">${data.name}</span>
+        </div>
+        <div class="message-content">${data.msg}</div>
+      `;
+      
+      messages.appendChild(messageDiv);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    function displayVoiceNote(data) {
+      const isMine = data.senderId === mySocketId;
+      const userData = JSON.parse(localStorage.getItem('nebulaUser'));
+      const senderName = isMine ? userData.name : data.name;
+      const senderAvatar = isMine ? userData.avatar : data.avatar;
+      
+      const messageDiv = document.createElement('div');
+      messageDiv.className = `message ${isMine ? 'right' : 'left'}`;
+      
+      messageDiv.innerHTML = `
+        <div class="message-header">
+          <img src="${senderAvatar}" class="message-avatar" alt="${senderName}">
+          <span class="message-sender">${senderName}</span>
+          <span class="voice-note-label">🎵 Voice Note</span>
+        </div>
+        <div class="voice-note-content">
+          <audio controls class="voice-note-player">
+            <source src="${data.audio}" type="audio/wav">
+            Your browser does not support the audio element.
+          </audio>
+          <span class="voice-note-duration">${data.duration}s</span>
+        </div>
+      `;
+      
+      messages.appendChild(messageDiv);
+      messages.scrollTop = messages.scrollHeight;
+    }
+
+    // Update user list
+    socket.on('user list', (users) => {
+      const userList = document.getElementById('user-list');
+      userList.innerHTML = '';
+      
+      users.forEach(user => {
+        const li = document.createElement('li');
+        li.className = 'user-item';
+        li.innerHTML = `
+          <img src="${user.avatar}" class="user-avatar" />
+          <span class="username">${user.name}</span>
+        `;
+        userList.appendChild(li);
+      });
+    });
+
+    // Leave chat function
+    function leaveChat() {
+      if (confirm('Are you sure you want to leave the chat?')) {
+        if (isListening) {
+          recognition.stop();
+        }
+        if (isRecording) {
+          stopRecording();
+        }
+        localStorage.removeItem('nebulaUser');
+        window.location.href = 'index.html';
+      }
+    }
+
+    // Initialize when page loads
+    window.addEventListener('load', function() {
+      initSpeechRecognition();
+      showVoiceStatus('Press 🎤 for voice input or ⏺️ for voice note', 'idle');
+    });
+  </script>
+
+</body>
+</html>
